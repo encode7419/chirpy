@@ -191,7 +191,7 @@ func main() {
 	})
 	mux.HandleFunc("GET /admin/metrics", apiCfg.apiCounter)
 	mux.HandleFunc("POST /admin/reset", apiCfg.resetCounter)
-	mux.HandleFunc("/api/chirps", apiCfg.createChirp)
+	mux.HandleFunc("POST /api/chirps", apiCfg.createChirp)
 	mux.HandleFunc("POST /api/users", apiCfg.userReg)
 	server := &http.Server{Addr: ":8080", Handler: mux}
 	server.ListenAndServe()
