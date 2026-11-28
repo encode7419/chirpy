@@ -20,6 +20,7 @@ import (
 type apiConfig struct {
 	fileserverHits atomic.Int32
 	db             *database.Queries
+	platform       string
 }
 
 func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
@@ -45,12 +46,13 @@ func (cfg *apiConfig) userReg(w http.ResponseWriter, req *http.Request) {
 	err := decoder.Decode(&params)
 	if err != nil {
 		log.Printf("Error decoding parameters: %s", err)
-		respondWithError(w, 500, "Couldn't decode parameters")
+		respondWithError(w, 400, "Couldn't decode parameters")
 		return
 	}
 	user, err := cfg.db.CreateUser(req.Context(), params.Email)
 	if err != nil {
-		log.Printf("Couldn't create user")
+		log.Printf("Couldn't create user %s", err)
+		respondWithError(w, 500, "Couldn't create user")
 		return
 	}
 	copiedUser := User{
@@ -67,6 +69,15 @@ func (cfg *apiConfig) apiCounter(w http.ResponseWriter, req *http.Request) {
 }
 
 func (cfg *apiConfig) resetCounter(w http.ResponseWriter, req *http.Request) {
+	if cfg.platform != "dev" {
+		respondWithError(w, 403, "Forbidden")
+		return
+	}
+	err := cfg.db.DeleteUsers(req.Context())
+	if err != nil {
+		respondWithError(w, 500, "User deletion failed")
+		return
+	}
 	cfg.fileserverHits.Store(0)
 }
 func respondWithJSON(w http.ResponseWriter, code int, payload interface{}) {
@@ -138,6 +149,7 @@ func validateChirpHandler(w http.ResponseWriter, req *http.Request) {
 func main() {
 	godotenv.Load()
 	dbURL := os.Getenv("DB_URL")
+	platform := os.Getenv("PLATFORM")
 	if dbURL == "" {
 		log.Fatal("DB_URL must be set")
 	}
@@ -150,6 +162,7 @@ func main() {
 	apiCfg := apiConfig{
 		fileserverHits: atomic.Int32{},
 		db:             dbQueries,
+		platform:       platform,
 	}
 	appHandler := http.StripPrefix("/app", http.FileServer(http.Dir(".")))
 	mux := http.NewServeMux()
@@ -163,6 +176,7 @@ func main() {
 	mux.HandleFunc("GET /admin/metrics", apiCfg.apiCounter)
 	mux.HandleFunc("POST /admin/reset", apiCfg.resetCounter)
 	mux.HandleFunc("/api/validate_chirp", validateChirpHandler)
+	mux.HandleFunc("POST /api/users", apiCfg.userReg)
 	server := &http.Server{Addr: ":8080", Handler: mux}
 	server.ListenAndServe()
 
