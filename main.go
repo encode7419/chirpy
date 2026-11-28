@@ -119,9 +119,10 @@ func chirpProfanityFilter(msg string) string {
 
 }
 
-func validateChirpHandler(w http.ResponseWriter, req *http.Request) {
+func (cfg *apiConfig) createChirp(w http.ResponseWriter, req *http.Request) {
 	type parameters struct {
-		Body string `json:"body"`
+		Body   string    `json:"body"`
+		UserId uuid.UUID `json:"user_id"`
 	}
 	decoder := json.NewDecoder(req.Body)
 	params := parameters{}
@@ -135,15 +136,30 @@ func validateChirpHandler(w http.ResponseWriter, req *http.Request) {
 		respondWithError(w, 400, "Chirp is too long")
 		return
 	}
-	type validResp struct {
-		CleanedBody string `json:"cleaned_body"`
-	}
-	cleanedStr := chirpProfanityFilter(params.Body)
-	validJson := validResp{
-		CleanedBody: cleanedStr,
-	}
 
-	respondWithJSON(w, 200, validJson)
+	cleanedStr := chirpProfanityFilter(params.Body)
+
+	type Chirp struct {
+		ID        uuid.UUID `json:"id"`
+		CreatedAt time.Time `json:"created_at"`
+		UpdatedAt time.Time `json:"updated_at"`
+		Body      string    `json:"body"`
+		UserId    uuid.UUID `json:"user_id"`
+	}
+	chirp, err := cfg.db.CreateChirp(req.Context(), database.CreateChirpParams{Body: cleanedStr, UserID: params.UserId})
+	if err != nil {
+		log.Printf("Couldn't create chirp %s", err)
+		respondWithError(w, 500, "Couldn't create chirp")
+		return
+	}
+	createdChirp := Chirp{
+		ID:        chirp.ID,
+		CreatedAt: chirp.CreatedAt,
+		UpdatedAt: chirp.UpdatedAt,
+		Body:      chirp.Body,
+		UserId:    chirp.UserID,
+	}
+	respondWithJSON(w, 201, createdChirp)
 }
 
 func main() {
@@ -175,7 +191,7 @@ func main() {
 	})
 	mux.HandleFunc("GET /admin/metrics", apiCfg.apiCounter)
 	mux.HandleFunc("POST /admin/reset", apiCfg.resetCounter)
-	mux.HandleFunc("/api/validate_chirp", validateChirpHandler)
+	mux.HandleFunc("/api/chirps", apiCfg.createChirp)
 	mux.HandleFunc("POST /api/users", apiCfg.userReg)
 	server := &http.Server{Addr: ":8080", Handler: mux}
 	server.ListenAndServe()
