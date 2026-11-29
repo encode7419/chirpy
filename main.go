@@ -37,6 +37,14 @@ type User struct {
 	Email     string    `json:"email"`
 }
 
+type Chirp struct {
+	ID        uuid.UUID `json:"id"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Body      string    `json:"body"`
+	UserId    uuid.UUID `json:"user_id"`
+}
+
 func (cfg *apiConfig) userReg(w http.ResponseWriter, req *http.Request) {
 	type emailStr struct {
 		Email string `json:"email"`
@@ -138,14 +146,6 @@ func (cfg *apiConfig) createChirp(w http.ResponseWriter, req *http.Request) {
 	}
 
 	cleanedStr := chirpProfanityFilter(params.Body)
-
-	type Chirp struct {
-		ID        uuid.UUID `json:"id"`
-		CreatedAt time.Time `json:"created_at"`
-		UpdatedAt time.Time `json:"updated_at"`
-		Body      string    `json:"body"`
-		UserId    uuid.UUID `json:"user_id"`
-	}
 	chirp, err := cfg.db.CreateChirp(req.Context(), database.CreateChirpParams{Body: cleanedStr, UserID: params.UserId})
 	if err != nil {
 		log.Printf("Couldn't create chirp %s", err)
@@ -160,6 +160,26 @@ func (cfg *apiConfig) createChirp(w http.ResponseWriter, req *http.Request) {
 		UserId:    chirp.UserID,
 	}
 	respondWithJSON(w, 201, createdChirp)
+}
+func (cfg *apiConfig) GetAllChirps(w http.ResponseWriter, req *http.Request) {
+	allChirps, err := cfg.db.GetAllChirps(req.Context())
+	if err != nil {
+		log.Printf("Couldnt retrieve chirps %s", err)
+		respondWithError(w, 500, "Couldn't retrieve chirps")
+		return
+	}
+	chirps := make([]Chirp, 0, len(allChirps))
+	for _, c := range allChirps {
+		chirps = append(chirps, Chirp{
+			ID:        c.ID,
+			CreatedAt: c.CreatedAt,
+			UpdatedAt: c.UpdatedAt,
+			Body:      c.Body,
+			UserId:    c.UserID,
+		})
+	}
+	respondWithJSON(w, 200, chirps)
+
 }
 
 func main() {
@@ -193,6 +213,7 @@ func main() {
 	mux.HandleFunc("POST /admin/reset", apiCfg.resetCounter)
 	mux.HandleFunc("POST /api/chirps", apiCfg.createChirp)
 	mux.HandleFunc("POST /api/users", apiCfg.userReg)
+	mux.HandleFunc("GET /api/chirps", apiCfg.GetAllChirps)
 	server := &http.Server{Addr: ":8080", Handler: mux}
 	server.ListenAndServe()
 
