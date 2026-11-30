@@ -181,6 +181,29 @@ func (cfg *apiConfig) GetAllChirps(w http.ResponseWriter, req *http.Request) {
 	respondWithJSON(w, 200, chirps)
 
 }
+func (cfg *apiConfig) getOneChirp(w http.ResponseWriter, req *http.Request) {
+	chirpIDString := req.PathValue("chirpID")
+	chirpID, err := uuid.Parse(chirpIDString)
+	if err != nil {
+		log.Printf("Couldn't parse chirp ID %s", err)
+		respondWithError(w, 400, "Couldn't parse chirp ID")
+		return
+	}
+	oneChirp, err := cfg.db.GetOneChirp(req.Context(), chirpID)
+	if err != nil {
+		log.Printf("Couldn't retrieve chirp %s", err)
+		respondWithError(w, 404, "Couldn't retrieve chirp")
+		return
+	}
+	oneChirpJson := Chirp{
+		ID:        oneChirp.ID,
+		CreatedAt: oneChirp.CreatedAt,
+		UpdatedAt: oneChirp.UpdatedAt,
+		Body:      oneChirp.Body,
+		UserId:    oneChirp.UserID,
+	}
+	respondWithJSON(w, 200, oneChirpJson)
+}
 
 func main() {
 	godotenv.Load()
@@ -214,6 +237,7 @@ func main() {
 	mux.HandleFunc("POST /api/chirps", apiCfg.createChirp)
 	mux.HandleFunc("POST /api/users", apiCfg.userReg)
 	mux.HandleFunc("GET /api/chirps", apiCfg.GetAllChirps)
+	mux.HandleFunc("GET /api/chirps/{chirpID}", apiCfg.getOneChirp)
 	server := &http.Server{Addr: ":8080", Handler: mux}
 	server.ListenAndServe()
 
