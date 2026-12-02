@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/encode7419/chirpy/internal/auth"
 	"github.com/encode7419/chirpy/internal/database"
 	"github.com/google/uuid"
 	"github.com/joho/godotenv"
@@ -21,6 +22,7 @@ type apiConfig struct {
 	fileserverHits atomic.Int32
 	db             *database.Queries
 	platform       string
+	jwtsecret      string
 }
 
 func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
@@ -47,7 +49,8 @@ type Chirp struct {
 
 func (cfg *apiConfig) userReg(w http.ResponseWriter, req *http.Request) {
 	type emailStr struct {
-		Email string `json:"email"`
+		Email    string `json:"email"`
+		Password string `json:"password"`
 	}
 	decoder := json.NewDecoder(req.Body)
 	params := emailStr{}
@@ -57,7 +60,18 @@ func (cfg *apiConfig) userReg(w http.ResponseWriter, req *http.Request) {
 		respondWithError(w, 400, "Couldn't decode parameters")
 		return
 	}
-	user, err := cfg.db.CreateUser(req.Context(), params.Email)
+	password, err := auth.HashPassword(params.Password)
+	if err != nil {
+		log.Printf("Couldn't hash password: %s", err)
+		respondWithError(w, 500, "Couldn't hash password")
+		return
+	}
+
+	UserParams := database.CreateUserParams{
+		Email:          params.Email,
+		HashedPassword: password,
+	}
+	user, err := cfg.db.CreateUser(req.Context(), UserParams)
 	if err != nil {
 		log.Printf("Couldn't create user %s", err)
 		respondWithError(w, 500, "Couldn't create user")
@@ -88,6 +102,69 @@ func (cfg *apiConfig) resetCounter(w http.ResponseWriter, req *http.Request) {
 	}
 	cfg.fileserverHits.Store(0)
 }
+func (cfg *apiConfig) loginValidation(w http.ResponseWriter, req *http.Request) {
+	type parameters struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	decoder := json.NewDecoder(req.Body)
+	params := parameters{}
+	err := decoder.Decode(&params)
+	if err != nil {
+		log.Printf("Error decoding parameters: %s", err)
+		respondWithError(w, 400, "Couldn't decode parameters")
+		return
+	}
+	user, err := cfg.db.SearchUserEmail(req.Context(), params.Email)
+	if err != nil {
+		log.Printf("Incorrect email or password.")
+		respondWithError(w, 401, "Incorrect email or password.")
+		return
+	}
+
+	pw, err := auth.CheckPasswordHash(params.Password, user.HashedPassword)
+	if err != nil || !pw {
+		log.Printf("Incorrect email or password.")
+		respondWithError(w, 401, "Incorrect email or password.")
+		return
+	}
+	durationTime := time.Hour
+
+	token, err := auth.MakeJWT(user.ID, cfg.jwtsecret, durationTime)
+	if err != nil {
+		respondWithError(w, 500, "Couldn't create token")
+		return
+	}
+	refreshToken := auth.MakeRefreshToken()
+	refreshTokenTTL := time.Hour * 1440
+	_, err = cfg.db.CreateRefreshToken(req.Context(), database.CreateRefreshTokenParams{
+		Token:     refreshToken,
+		UserID:    user.ID,
+		ExpiresAt: time.Now().Add(refreshTokenTTL),
+	})
+	if err != nil {
+		respondWithError(w, 500, "Couldn't create token")
+		return
+	}
+	type loginUser struct {
+		User
+		Token        string `json:"token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	validUser := loginUser{
+		User: User{
+			ID:        user.ID,
+			CreatedAt: user.CreatedAt,
+			UpdatedAt: user.UpdatedAt,
+			Email:     user.Email},
+		Token:        token,
+		RefreshToken: refreshToken,
+	}
+
+	respondWithJSON(w, 200, validUser)
+
+}
+
 func respondWithJSON(w http.ResponseWriter, code int, payload interface{}) {
 	response, err := json.Marshal(payload)
 	if err != nil {
@@ -132,9 +209,21 @@ func (cfg *apiConfig) createChirp(w http.ResponseWriter, req *http.Request) {
 		Body   string    `json:"body"`
 		UserId uuid.UUID `json:"user_id"`
 	}
+	bearerToken, err := auth.GetBearerToken(req.Header)
+	if err != nil {
+		log.Printf("Missing bearer token")
+		respondWithError(w, 401, "401 Unauthorized")
+		return
+	}
+	userID, err := auth.ValidateJWT(bearerToken, cfg.jwtsecret)
+	if err != nil {
+		respondWithError(w, 401, "401 Unauthorized")
+		return
+	}
+
 	decoder := json.NewDecoder(req.Body)
 	params := parameters{}
-	err := decoder.Decode(&params)
+	err = decoder.Decode(&params)
 	if err != nil {
 		log.Printf("Error decoding parameters: %s", err)
 		w.WriteHeader(500)
@@ -146,7 +235,7 @@ func (cfg *apiConfig) createChirp(w http.ResponseWriter, req *http.Request) {
 	}
 
 	cleanedStr := chirpProfanityFilter(params.Body)
-	chirp, err := cfg.db.CreateChirp(req.Context(), database.CreateChirpParams{Body: cleanedStr, UserID: params.UserId})
+	chirp, err := cfg.db.CreateChirp(req.Context(), database.CreateChirpParams{Body: cleanedStr, UserID: userID})
 	if err != nil {
 		log.Printf("Couldn't create chirp %s", err)
 		respondWithError(w, 500, "Couldn't create chirp")
@@ -157,7 +246,7 @@ func (cfg *apiConfig) createChirp(w http.ResponseWriter, req *http.Request) {
 		CreatedAt: chirp.CreatedAt,
 		UpdatedAt: chirp.UpdatedAt,
 		Body:      chirp.Body,
-		UserId:    chirp.UserID,
+		UserId:    userID,
 	}
 	respondWithJSON(w, 201, createdChirp)
 }
@@ -209,6 +298,7 @@ func main() {
 	godotenv.Load()
 	dbURL := os.Getenv("DB_URL")
 	platform := os.Getenv("PLATFORM")
+	JWTSECRET := os.Getenv("JWT_SECRET")
 	if dbURL == "" {
 		log.Fatal("DB_URL must be set")
 	}
@@ -222,6 +312,7 @@ func main() {
 		fileserverHits: atomic.Int32{},
 		db:             dbQueries,
 		platform:       platform,
+		jwtsecret:      JWTSECRET,
 	}
 	appHandler := http.StripPrefix("/app", http.FileServer(http.Dir(".")))
 	mux := http.NewServeMux()
@@ -238,6 +329,7 @@ func main() {
 	mux.HandleFunc("POST /api/users", apiCfg.userReg)
 	mux.HandleFunc("GET /api/chirps", apiCfg.GetAllChirps)
 	mux.HandleFunc("GET /api/chirps/{chirpID}", apiCfg.getOneChirp)
+	mux.HandleFunc("POST /api/login", apiCfg.loginValidation)
 	server := &http.Server{Addr: ":8080", Handler: mux}
 	server.ListenAndServe()
 
