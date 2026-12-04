@@ -203,6 +203,129 @@ func chirpProfanityFilter(msg string) string {
 	return joinedMsgs
 
 }
+func (cfg *apiConfig) refreshToken(w http.ResponseWriter, req *http.Request) {
+	bearerToken, err := auth.GetBearerToken(req.Header)
+	if err != nil {
+		log.Printf("Missing bearer token")
+		respondWithError(w, 401, "401 Unauthorized")
+		return
+	}
+	userID, err := cfg.db.GetUserFromRefreshToken(req.Context(), bearerToken)
+	if err != nil {
+		log.Printf("Invalid token")
+		respondWithError(w, 401, "401 Unauthorized")
+		return
+	}
+	durationTime := time.Hour
+	jwtToken, err := auth.MakeJWT(userID, cfg.jwtsecret, durationTime)
+	if err != nil {
+		respondWithError(w, 500, "Couldn't create token")
+		return
+	}
+	type Token struct {
+		Token string `json:"token"`
+	}
+	newToken := Token{
+		Token: jwtToken,
+	}
+	respondWithJSON(w, 200, newToken)
+}
+func (cfg *apiConfig) revokeToken(w http.ResponseWriter, req *http.Request) {
+	bearerToken, err := auth.GetBearerToken(req.Header)
+	if err != nil {
+		log.Printf("Missing bearer token")
+		respondWithError(w, 401, "401 Unauthorized")
+		return
+	}
+	err = cfg.db.RevokeRefreshToken(req.Context(), bearerToken)
+	if err != nil {
+		respondWithError(w, 500, "Couldn't revoke token")
+		return
+	}
+	w.WriteHeader(204)
+}
+func (cfg *apiConfig) changeInfo(w http.ResponseWriter, req *http.Request) {
+	type parameters struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	bearerToken, err := auth.GetBearerToken(req.Header)
+	if err != nil {
+		log.Printf("Missing bearer token")
+		respondWithError(w, 401, "401 Unauthorized")
+		return
+	}
+	userID, err := auth.ValidateJWT(bearerToken, cfg.jwtsecret)
+	if err != nil {
+		respondWithError(w, 401, "401 Unauthorized")
+		return
+	}
+	decoder := json.NewDecoder(req.Body)
+	params := parameters{}
+	err = decoder.Decode(&params)
+	if err != nil {
+		log.Printf("Error decoding parameters: %s", err)
+		respondWithError(w, 400, "Error decoding parameters")
+		return
+	}
+	hashedPassword, err := auth.HashPassword(params.Password)
+	if err != nil {
+		log.Printf("Couldn't hash password: %s", err)
+		respondWithError(w, 500, "Couldn't hash password")
+		return
+	}
+	updatedInfo, err := cfg.db.UpdateUserInfo(req.Context(), database.UpdateUserInfoParams{HashedPassword: hashedPassword,
+		Email: params.Email, ID: userID})
+	if err != nil {
+		log.Printf("Couldn't update user info: %s", err)
+		respondWithError(w, 500, "Couldn't update user info")
+		return
+	}
+	userInfo := User{
+		ID:        updatedInfo.ID,
+		CreatedAt: updatedInfo.CreatedAt,
+		UpdatedAt: updatedInfo.UpdatedAt,
+		Email:     updatedInfo.Email,
+	}
+	respondWithJSON(w, 200, userInfo)
+}
+func (cfg *apiConfig) deleteChirp(w http.ResponseWriter, req *http.Request) {
+	bearerToken, err := auth.GetBearerToken(req.Header)
+	if err != nil {
+		log.Printf("Missing bearer token")
+		respondWithError(w, 401, "401 Unauthorized")
+		return
+	}
+	userID, err := auth.ValidateJWT(bearerToken, cfg.jwtsecret)
+	if err != nil {
+		respondWithError(w, 401, "401 Unauthorized")
+		return
+	}
+	chirpIDString := req.PathValue("chirpID")
+	chirpID, err := uuid.Parse(chirpIDString)
+	if err != nil {
+		log.Printf("Couldn't parse chirp ID %s", err)
+		respondWithError(w, 400, "Couldn't parse chirp ID")
+		return
+	}
+	chirp, err := cfg.db.GetOneChirp(req.Context(), chirpID)
+	if err != nil {
+		log.Printf("Couldn't retrieve chirp %s", err)
+		respondWithError(w, 404, "Couldn't retrieve chirp")
+		return
+	}
+	if userID != chirp.UserID {
+		respondWithError(w, 403, "Forbidden")
+		return
+	}
+	_, err = cfg.db.DeleteOneChirp(req.Context(), chirpID)
+	if err != nil {
+		respondWithError(w, 500, "Couldn't delete chirp")
+		return
+	}
+	w.WriteHeader(204)
+
+}
 
 func (cfg *apiConfig) createChirp(w http.ResponseWriter, req *http.Request) {
 	type parameters struct {
@@ -330,6 +453,10 @@ func main() {
 	mux.HandleFunc("GET /api/chirps", apiCfg.GetAllChirps)
 	mux.HandleFunc("GET /api/chirps/{chirpID}", apiCfg.getOneChirp)
 	mux.HandleFunc("POST /api/login", apiCfg.loginValidation)
+	mux.HandleFunc("POST /api/refresh", apiCfg.refreshToken)
+	mux.HandleFunc("POST /api/revoke", apiCfg.revokeToken)
+	mux.HandleFunc("PUT /api/users", apiCfg.changeInfo)
+	mux.HandleFunc("DELETE /api/chirps/{chirpID}", apiCfg.deleteChirp)
 	server := &http.Server{Addr: ":8080", Handler: mux}
 	server.ListenAndServe()
 
