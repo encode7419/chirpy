@@ -71,3 +71,15 @@ func MakeRefreshToken() string {
 	encodedStr := hex.EncodeToString(key)
 	return encodedStr
 }
+func GetAPIKey(headers http.Header) (string, error) {
+	val := headers.Get("Authorization")
+	after, ok := strings.CutPrefix(val, "ApiKey ")
+	if !ok {
+		return "", errors.New("missing api key prefix")
+	}
+	newVal := strings.TrimSpace(after)
+	if newVal == "" {
+		return "", errors.New("missing api key")
+	}
+	return newVal, nil
+}

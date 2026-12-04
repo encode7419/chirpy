@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -23,6 +24,7 @@ type apiConfig struct {
 	db             *database.Queries
 	platform       string
 	jwtsecret      string
+	polkakey       string
 }
 
 func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
@@ -33,10 +35,11 @@ func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
 }
 
 type User struct {
-	ID        uuid.UUID `json:"id"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
-	Email     string    `json:"email"`
+	ID          uuid.UUID `json:"id"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	Email       string    `json:"email"`
+	IsChirpyRed bool      `json:"is_chirpy_red"`
 }
 
 type Chirp struct {
@@ -78,10 +81,11 @@ func (cfg *apiConfig) userReg(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	copiedUser := User{
-		ID:        user.ID,
-		CreatedAt: user.CreatedAt,
-		UpdatedAt: user.UpdatedAt,
-		Email:     user.Email,
+		ID:          user.ID,
+		CreatedAt:   user.CreatedAt,
+		UpdatedAt:   user.UpdatedAt,
+		Email:       user.Email,
+		IsChirpyRed: user.IsChirpyRed,
 	}
 	respondWithJSON(w, 201, copiedUser)
 }
@@ -153,10 +157,11 @@ func (cfg *apiConfig) loginValidation(w http.ResponseWriter, req *http.Request) 
 	}
 	validUser := loginUser{
 		User: User{
-			ID:        user.ID,
-			CreatedAt: user.CreatedAt,
-			UpdatedAt: user.UpdatedAt,
-			Email:     user.Email},
+			ID:          user.ID,
+			CreatedAt:   user.CreatedAt,
+			UpdatedAt:   user.UpdatedAt,
+			Email:       user.Email,
+			IsChirpyRed: user.IsChirpyRed},
 		Token:        token,
 		RefreshToken: refreshToken,
 	}
@@ -282,10 +287,11 @@ func (cfg *apiConfig) changeInfo(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	userInfo := User{
-		ID:        updatedInfo.ID,
-		CreatedAt: updatedInfo.CreatedAt,
-		UpdatedAt: updatedInfo.UpdatedAt,
-		Email:     updatedInfo.Email,
+		ID:          updatedInfo.ID,
+		CreatedAt:   updatedInfo.CreatedAt,
+		UpdatedAt:   updatedInfo.UpdatedAt,
+		Email:       updatedInfo.Email,
+		IsChirpyRed: updatedInfo.IsChirpyRed,
 	}
 	respondWithJSON(w, 200, userInfo)
 }
@@ -326,7 +332,48 @@ func (cfg *apiConfig) deleteChirp(w http.ResponseWriter, req *http.Request) {
 	w.WriteHeader(204)
 
 }
+func (cfg *apiConfig) upgradeUser(w http.ResponseWriter, req *http.Request) {
+	api, err := auth.GetAPIKey(req.Header)
+	if err != nil {
+		log.Printf("Missing api key")
+		respondWithError(w, 401, "401 Unauthorized")
+		return
+	}
+	if api != cfg.polkakey {
+		w.WriteHeader(401)
+		return
+	}
+	type parameters struct {
+		Event string `json:"event"`
+		Data  struct {
+			UserID uuid.UUID `json:"user_id"`
+		} `json:"data"`
+	}
+	decoder := json.NewDecoder(req.Body)
+	params := parameters{}
+	err = decoder.Decode(&params)
+	if err != nil {
+		log.Printf("Error decoding parameters: %s", err)
+		w.WriteHeader(400)
+		return
+	}
+	if params.Event != "user.upgraded" {
+		w.WriteHeader(204)
+		return
+	}
+	_, err = cfg.db.UpgradeChirpyUser(req.Context(), params.Data.UserID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			respondWithError(w, 404, "No user found")
+			return
+		}
+		log.Printf("DB error")
+		respondWithError(w, 500, "Server error")
+		return
+	}
 
+	w.WriteHeader(204)
+}
 func (cfg *apiConfig) createChirp(w http.ResponseWriter, req *http.Request) {
 	type parameters struct {
 		Body   string    `json:"body"`
@@ -422,6 +469,7 @@ func main() {
 	dbURL := os.Getenv("DB_URL")
 	platform := os.Getenv("PLATFORM")
 	JWTSECRET := os.Getenv("JWT_SECRET")
+	polkaKey := os.Getenv("POLKA_KEY")
 	if dbURL == "" {
 		log.Fatal("DB_URL must be set")
 	}
@@ -436,6 +484,7 @@ func main() {
 		db:             dbQueries,
 		platform:       platform,
 		jwtsecret:      JWTSECRET,
+		polkakey:       polkaKey,
 	}
 	appHandler := http.StripPrefix("/app", http.FileServer(http.Dir(".")))
 	mux := http.NewServeMux()
@@ -457,6 +506,7 @@ func main() {
 	mux.HandleFunc("POST /api/revoke", apiCfg.revokeToken)
 	mux.HandleFunc("PUT /api/users", apiCfg.changeInfo)
 	mux.HandleFunc("DELETE /api/chirps/{chirpID}", apiCfg.deleteChirp)
+	mux.HandleFunc("POST /api/polka/webhooks", apiCfg.upgradeUser)
 	server := &http.Server{Addr: ":8080", Handler: mux}
 	server.ListenAndServe()
 
