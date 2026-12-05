@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -396,7 +397,7 @@ func (cfg *apiConfig) createChirp(w http.ResponseWriter, req *http.Request) {
 	err = decoder.Decode(&params)
 	if err != nil {
 		log.Printf("Error decoding parameters: %s", err)
-		w.WriteHeader(500)
+		w.WriteHeader(400)
 		return
 	}
 	if len(params.Body) > 140 {
@@ -421,7 +422,10 @@ func (cfg *apiConfig) createChirp(w http.ResponseWriter, req *http.Request) {
 	respondWithJSON(w, 201, createdChirp)
 }
 func (cfg *apiConfig) GetAllChirps(w http.ResponseWriter, req *http.Request) {
+	orderBy := req.URL.Query().Get("sort")
 	authorID := req.URL.Query().Get("author_id")
+	var dbChirps []database.Chirp
+	var err error
 	if authorID != "" {
 		userID, err := uuid.Parse(authorID)
 		if err != nil {
@@ -429,33 +433,22 @@ func (cfg *apiConfig) GetAllChirps(w http.ResponseWriter, req *http.Request) {
 			respondWithError(w, 400, "Couldn't parse user id")
 			return
 		}
-		allChirpsByUser, err := cfg.db.GetAllChirpsFromUser(req.Context(), userID)
+		dbChirps, err = cfg.db.GetAllChirpsFromUser(req.Context(), userID)
 		if err != nil {
 			log.Printf("Couldn't retrieve chirps by user id")
 			respondWithError(w, 500, "Couldn't retrieve chirps by user id")
 			return
 		}
-		chirps := make([]Chirp, 0, len(allChirpsByUser))
-		for _, c := range allChirpsByUser {
-			chirps = append(chirps, Chirp{
-				ID:        c.ID,
-				CreatedAt: c.CreatedAt,
-				UpdatedAt: c.UpdatedAt,
-				Body:      c.Body,
-				UserId:    c.UserID,
-			})
+	} else {
+		dbChirps, err = cfg.db.GetAllChirps(req.Context())
+		if err != nil {
+			log.Printf("Couldnt retrieve chirps %s", err)
+			respondWithError(w, 500, "Couldn't retrieve chirps")
+			return
 		}
-		respondWithJSON(w, 200, chirps)
-		return
 	}
-	allChirps, err := cfg.db.GetAllChirps(req.Context())
-	if err != nil {
-		log.Printf("Couldnt retrieve chirps %s", err)
-		respondWithError(w, 500, "Couldn't retrieve chirps")
-		return
-	}
-	chirps := make([]Chirp, 0, len(allChirps))
-	for _, c := range allChirps {
+	chirps := make([]Chirp, 0, len(dbChirps))
+	for _, c := range dbChirps {
 		chirps = append(chirps, Chirp{
 			ID:        c.ID,
 			CreatedAt: c.CreatedAt,
@@ -464,8 +457,17 @@ func (cfg *apiConfig) GetAllChirps(w http.ResponseWriter, req *http.Request) {
 			UserId:    c.UserID,
 		})
 	}
-	respondWithJSON(w, 200, chirps)
+	if orderBy != "desc" {
+		sort.Slice(chirps, func(i, j int) bool {
+			return chirps[i].CreatedAt.Before(chirps[j].CreatedAt)
+		})
+	} else {
+		sort.Slice(chirps, func(i, j int) bool {
+			return chirps[i].CreatedAt.After(chirps[j].CreatedAt)
+		})
 
+	}
+	respondWithJSON(w, 200, chirps)
 }
 func (cfg *apiConfig) getOneChirp(w http.ResponseWriter, req *http.Request) {
 	chirpIDString := req.PathValue("chirpID")
@@ -513,10 +515,10 @@ func main() {
 		jwtsecret:      JWTSECRET,
 		polkakey:       polkaKey,
 	}
-	appHandler := http.StripPrefix("/app", http.FileServer(http.Dir(".")))
+	appHandler := http.StripPrefix("/app", http.FileServer(http.Dir("./public/")))
 	mux := http.NewServeMux()
 	mux.Handle("/app/", apiCfg.middlewareMetricsInc(appHandler))
-	mux.Handle("/assets/", http.StripPrefix("/assets/", http.FileServer(http.Dir("./assets"))))
+	mux.Handle("/assets/", http.StripPrefix("/assets/", http.FileServer(http.Dir("./public/assets"))))
 	mux.HandleFunc("GET /api/healthz", func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
