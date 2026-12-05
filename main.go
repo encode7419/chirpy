@@ -421,6 +421,33 @@ func (cfg *apiConfig) createChirp(w http.ResponseWriter, req *http.Request) {
 	respondWithJSON(w, 201, createdChirp)
 }
 func (cfg *apiConfig) GetAllChirps(w http.ResponseWriter, req *http.Request) {
+	authorID := req.URL.Query().Get("author_id")
+	if authorID != "" {
+		userID, err := uuid.Parse(authorID)
+		if err != nil {
+			log.Printf("Couldn't parse user id %s", err)
+			respondWithError(w, 400, "Couldn't parse user id")
+			return
+		}
+		allChirpsByUser, err := cfg.db.GetAllChirpsFromUser(req.Context(), userID)
+		if err != nil {
+			log.Printf("Couldn't retrieve chirps by user id")
+			respondWithError(w, 500, "Couldn't retrieve chirps by user id")
+			return
+		}
+		chirps := make([]Chirp, 0, len(allChirpsByUser))
+		for _, c := range allChirpsByUser {
+			chirps = append(chirps, Chirp{
+				ID:        c.ID,
+				CreatedAt: c.CreatedAt,
+				UpdatedAt: c.UpdatedAt,
+				Body:      c.Body,
+				UserId:    c.UserID,
+			})
+		}
+		respondWithJSON(w, 200, chirps)
+		return
+	}
 	allChirps, err := cfg.db.GetAllChirps(req.Context())
 	if err != nil {
 		log.Printf("Couldnt retrieve chirps %s", err)
